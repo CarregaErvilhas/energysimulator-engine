@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is a home battery worth it?</title>
+<style>
+:root{color-scheme:light dark}
+body{font:17px/1.5 system-ui,sans-serif;max-width:34rem;margin:0 auto;padding:24px 16px}
+label{display:block;margin-top:12px;font-weight:600}
+input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:8px;margin-top:4px}
+output{display:block;margin-top:24px;padding:16px;border:1px solid;border-radius:8px}
+</style>
+</head>
+<body>
+<h1>Is a home battery worth it?</h1>
+<form id="form">
+  <label>Electricity use per year (kWh)<input name="consumption_kwh" type="number" min="0" value="3500"></label>
+  <label>Solar panels (kWp)<input name="pv_kwp" type="number" min="0" step="0.1" value="4"></label>
+  <label>Solar yield per kWp per year (kWh)<input name="yield_kwh_per_kwp" type="number" min="0" value="950"></label>
+  <label>Price you pay per kWh<input name="import_price" type="number" min="0" step="0.01" value="0.30"></label>
+  <label>Price you get per exported kWh<input name="export_price" type="number" step="0.01" value="0.08"></label>
+  <label>Battery price per kWh, installed<input name="battery_cost_per_kwh" type="number" min="0" value="600"></label>
+</form>
+<output id="answer" for="form"></output>
+<script type="module">
+import { batteryVerdict } from "../sim/engine.js";
+
+const form = document.getElementById("form");
+const TEXT = { yes: "Yes, a battery probably pays off.", maybe: "It is close.", no: "No, a battery probably does not pay off." };
+
+function update() {
+  const input = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, Number(v)]));
+  const v = batteryVerdict(input);
+  document.getElementById("answer").textContent = v.saving <= 0 ? TEXT.no
+    : `${TEXT[v.answer]} Best size: ${v.kwh} kWh, saving about ${Math.round(v.saving)} per year. `
+      + `Result over its life, after the purchase price: ${Math.round(v.low)} to ${Math.round(v.high)}.`;
+}
+form.addEventListener("input", update);
+form.addEventListener("submit", (e) => e.preventDefault());
+update();
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "energysimulator-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Is a home battery worth it? A full year of solar + battery in 15-minute steps, with your own prices or smart-meter data.",
+  "license": "Apache-2.0",
+  "homepage": "https://energysimulator.eu",
+  "exports": {
+    ".": "./sim/engine.js",
+    "./meter": "./sim/meter.js",
+    "./prices/*": "./data/prices/*"
+  },
+  "files": ["sim/engine.js", "sim/meter.js", "data/prices", "NOTICE"],
+  "scripts": {
+    "test": "node --test sim/*.test.js test/*.test.js"
+  }
+}

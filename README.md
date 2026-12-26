@@ -1,0 +1,82 @@
+# Energy Simulator engine
+
+Is a home battery worth it? This engine answers that with a full year of 15-minute steps:
+your use, your roof, your prices. It is the engine behind [energysimulator.eu](https://energysimulator.eu).
+
+- Plain JavaScript modules. No dependencies, no network calls, works in browsers and in Node.
+- Works with a yearly total or with a smart-meter CSV.
+- One price, day/night prices or hourly prices.
+- Says "no" when a battery does not earn itself back.
+
+## Free for everyone
+
+You may use, change, build in, sell and share this code, privately or in a business, without asking
+and without paying. Keep the licence and notice files with it, and say what you changed. You may not
+present your version as the official Energy Simulator. Price data has its own terms, see [NOTICE](NOTICE).
+
+| You want to | Do this |
+| --- | --- |
+| Just know if a battery is worth it | Go to [energysimulator.eu](https://energysimulator.eu) |
+| Put the simulator on your website, no code | Copy a snippet from [energysimulator.eu/for-your-website](https://energysimulator.eu/for-your-website) |
+| Build your own page | Start from [examples/index.html](examples/index.html) |
+| Use it in an app or on a server | Import `sim/engine.js`, see below |
+| Use another language | Port `sim/engine.js`: one file, with tests to check your version against |
+
+To open the example, run `python3 -m http.server` in this folder and go to
+`http://localhost:8000/examples/`.
+
+## Use in code
+
+```js
+import { batteryVerdict, simulate } from "./sim/engine.js";
+
+const home = {
+  consumption_kwh: 3500, pv_kwp: 4, yield_kwh_per_kwp: 950,
+  import_price: 0.30, export_price: 0.08, battery_cost_per_kwh: 600,
+};
+const v = batteryVerdict(home);
+// v.answer: "yes" | "maybe" | "no"; v.kwh: best size; v.low, v.expected, v.high: result over its life
+
+const year = simulate({ ...home, battery_kwh: 5 }); // costs, savings, self-sufficiency, payback
+```
+
+With a meter file:
+
+```js
+import { parseCsv, toYear } from "./sim/meter.js";
+```
+
+Hourly prices: pass `tariff: "dynamic"` and `spot_prices`, the `hourly` list from `data/prices/<country>.json`.
+
+## How the answer works
+
+The engine picks the battery size that leaves the most over its life: savings minus purchase price.
+
+| Case | Battery life | Yearly saving |
+| --- | --- | --- |
+| Cautious | 12 years | 25% lower |
+| Expected | 15 years | as simulated |
+| Favourable | 15 years | 25% higher |
+
+All cases count 2% wear and 2% interest per year. **Yes** means earned back in the cautious case too,
+**maybe** only in the expected case, **no** not in the expected case. These percentages are a choice,
+not a forecast; they are in `VERDICT` in `sim/engine.js`.
+
+## Known limits
+
+- One solar curve for mid-latitudes, scaled to your yield. No weather, roof direction or shading.
+- 90% round-trip efficiency and 0.5C power for every battery.
+- Every battery size costs the same per kWh.
+- No taxes, subsidies, electric cars, heat pumps or grid services.
+- The results have not yet been checked against measured homes.
+
+The full list is at [energysimulator.eu/assumptions](https://energysimulator.eu/assumptions).
+
+## Develop
+
+`npm test` runs all tests (Node 20 or newer). See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Code: Apache 2.0. Price data keeps the licence of its source; see [NOTICE](NOTICE).
+Made by [WVE](https://wve.nl), the Netherlands.

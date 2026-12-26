@@ -1,0 +1,208 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { simulate, buildYear, dispatch, sweepBattery, dayView, DAYS, STEPS_PER_DAY } from "./engine.js";
+
+const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
+
+test("year totals match the inputs", () => {
+  const { load, sun } = buildYear({ consumption_kwh: 3500, profile: "home", pv_kwp: 4, yield_kwh_per_kwp: 1000 });
+  assert.equal(load.length, DAYS * STEPS_PER_DAY);
+  const sumL = load.reduce((a, b) => a + b, 0);
+  const sumS = sun.reduce((a, b) => a + b, 0);
+  near(sumL, 3500, 0.01, "consumption");
+  near(sumS, 4000, 0.01, "solar");
+});
+
+test("no sun at night, more sun in summer than winter", () => {
+  const { sun } = buildYear({ consumption_kwh: 3500, profile: "home", pv_kwp: 4, yield_kwh_per_kwp: 1000 });
+  assert.equal(sun[0], 0); // 00:00 day 0
+  const dayTotal = (d) => sun.subarray(d * 96, d * 96 + 96).reduce((a, b) => a + b, 0);
+  assert.ok(dayTotal(172) > 3 * dayTotal(0), "summer day ≫ winter day");
+});
+
+test("energy balance holds with a battery", () => {
+  const { load, sun } = buildYear({ consumption_kwh: 3500, profile: "home", pv_kwp: 4, yield_kwh_per_kwp: 1000 });
+  const r = dispatch(load, sun, 5);
+  // load = direct + discharged + imported
+  near(r.consumed, r.direct + r.discharged + r.imported, 0.01, "load balance");
+  // sun = direct + charged + exported
+  near(r.produced, r.direct + r.charged + r.exported, 0.01, "solar balance");
+  // round-trip losses: discharged < charged
+  assert.ok(r.discharged < r.charged && r.discharged > 0.8 * r.charged, "losses ~10%");
+});
+
+test("battery lowers import and export, never raises them", () => {
+  const base = { consumption_kwh: 3500, profile: "home", pv_kwp: 4, yield_kwh_per_kwp: 1000 };
+  const r0 = simulate({ ...base, battery_kwh: 0 });
+  const r5 = simulate({ ...base, battery_kwh: 5 });
+  assert.ok(r5.battery.imported < r0.pv.imported);
+  assert.ok(r5.battery.exported < r0.pv.exported);
+  assert.ok(r5.battery.selfSufficiencyPct > r0.pv.selfSufficiencyPct);
+  assert.ok(r5.battery.saving > 0);
+});
+
+test("zero battery gives zero battery saving and no payback", () => {
+  const r = simulate({ consumption_kwh: 3500, pv_kwp: 4, battery_kwh: 0 });
+  near(r.battery.saving, 0, 1e-9, "saving");
+  assert.equal(r.battery.paybackYears, null);
+  assert.equal(r.battery.cycles, 0);
+});
+
+test("annual net metering makes the battery worth (almost) nothing", () => {
+  const base = { consumption_kwh: 3500, pv_kwp: 4, battery_kwh: 5, import_price: 0.3, export_price: 0.08 };
+  const none = simulate({ ...base, net_metering: "none" });
+  const annual = simulate({ ...base, net_metering: "annual" });
+  assert.ok(annual.battery.saving < 0.2 * none.battery.saving, "netting removes most of the battery value");
+  // With netting the PV saving is larger (every kWh counts at the import price).
+  assert.ok(annual.pv.saving > none.pv.saving);
+});
+
+test("export price equal to import price: battery saving is zero, only losses", () => {
+  const r = simulate({ consumption_kwh: 3500, pv_kwp: 4, battery_kwh: 5, import_price: 0.3, export_price: 0.3 });
+  assert.ok(r.battery.saving <= 0.0001, "no spread, no gain");
+});
+
+test("payback = capex / saving", () => {
+  const r = simulate({ consumption_kwh: 4000, pv_kwp: 5, battery_kwh: 5, pv_cost_per_kwp: 1000, battery_cost_per_kwh: 500 });
+  near(r.pv.paybackYears, 5000 / r.pv.saving, 1e-9, "pv payback");
+  near(r.battery.paybackYears, 2500 / r.battery.saving, 1e-9, "battery payback");
+});
+
+test("business profile uses most power in daytime", () => {
+  const { load } = buildYear({ consumption_kwh: 20000, profile: "business", pv_kwp: 0, yield_kwh_per_kwp: 1000 });
+  const day = load.subarray(0, 96);
+  const daytime = day.subarray(32, 72).reduce((a, b) => a + b, 0); // 08–18
+  const night = day.subarray(0, 24).reduce((a, b) => a + b, 0); // 00–06
+  assert.ok(daytime > 5 * night);
+});
+
+test("sweep returns one row per size, savings non-decreasing in kWh", () => {
+  const rows = sweepBattery({ consumption_kwh: 3500, pv_kwp: 4 }, [0, 5, 10]);
+  assert.equal(rows.length, 3);
+  assert.ok(rows[1].saving >= rows[0].saving && rows[2].saving >= rows[1].saving);
+});
+
+test("dayView returns 96 steps", () => {
+  const r = simulate({ consumption_kwh: 3500, pv_kwp: 4, battery_kwh: 5 });
+  const v = dayView(r, 172);
+  assert.equal(v.load.length, 96);
+  assert.equal(v.soc.length, 96);
+  assert.ok(Math.max(...v.sun) > 0);
+});
+
+test("monthly totals add up to the year", async () => {
+  const { monthly } = await import("./engine.js");
+  const r = simulate({ consumption_kwh: 3500, pv_kwp: 4, battery_kwh: 5 });
+  const rows = monthly(r);
+  assert.equal(rows.length, 12);
+  const sum = (k) => rows.reduce((a, x) => a + x[k], 0);
+  near(sum("consumed"), 3500, 0.5, "consumed");
+  near(sum("direct") + sum("battery") + sum("imported"), 3500, 0.5, "load covered");
+  assert.ok(rows[5].produced > rows[11].produced * 3, "June ≫ December");
+});
+
+// ---- tariffs --------------------------------------------
+
+import { stepPrices } from "./engine.js";
+
+/** Synthetic year of hourly spot prices: cheap at night and midday, expensive at 7–9 and 17–21. */
+function spotYear(lowP = 0.04, highP = 0.2) {
+  const out = new Array(365 * 24);
+  for (let h = 0; h < out.length; h++) {
+    const hour = h % 24;
+    out[h] = (hour >= 7 && hour < 9) || (hour >= 17 && hour < 21) ? highP : hour >= 1 && hour < 5 ? lowP : 0.09;
+  }
+  return out;
+}
+const base = { consumption_kwh: 3500, profile: "home", pv_kwp: 0, yield_kwh_per_kwp: 1000, import_price: 0.3, export_price: 0.08 };
+
+test("flat tariff is unchanged (no price series, net metering still honoured)", () => {
+  const r = simulate({ ...base, pv_kwp: 4, battery_kwh: 5, net_metering: "annual" });
+  assert.equal(r.series.prices, null);
+  assert.equal(r.input.net_metering, "annual");
+  assert.equal(r.battery.gridCharged, 0);
+});
+
+test("dynamic prices keep the visitor's average and the real hourly pattern", () => {
+  const spot = spotYear();
+  const pr = stepPrices({ ...base, tariff: "dynamic", spot_prices: spot });
+  const avg = pr.imp.reduce((a, b) => a + b, 0) / pr.imp.length;
+  near(avg, 0.3, 0.0005, "average import");
+  near(pr.imp[19 * 4] - pr.imp[3 * 4], 0.16, 1e-9, "evening minus night spread");
+  near(pr.exp[3 * 4], 0.08 - (spot.reduce((a, b) => a + b, 0) / spot.length - 0.04), 1e-9, "export follows the same pattern");
+});
+
+test("dynamic: a battery earns money without solar by charging cheap and covering expensive hours", () => {
+  const spot = spotYear();
+  const r0 = simulate({ ...base, tariff: "dynamic", spot_prices: spot, battery_kwh: 0 });
+  const r5 = simulate({ ...base, tariff: "dynamic", spot_prices: spot, battery_kwh: 5 });
+  assert.ok(r5.battery.gridCharged > 500, "charged from the grid");
+  assert.ok(r5.battery.saving > 50, `saving ${r5.battery.saving}`);
+  assert.ok(r5.battery.cost < r0.battery.cost);
+  // energy balance with grid charging: load = direct + discharged + imported − gridCharged
+  const b = r5.series.pvBat;
+  near(b.consumed, b.direct + b.discharged + b.imported - b.gridCharged, 0.01, "load balance");
+});
+
+test("dynamic: no grid charging when the spread does not pay for the losses", () => {
+  const flatish = spotYear(0.1, 0.11); // spread 1 ct: 0.11 × 0.9 − 0.1 < margin
+  const r = simulate({ ...base, tariff: "dynamic", spot_prices: flatish, battery_kwh: 5 });
+  assert.equal(r.battery.gridCharged, 0);
+});
+
+test("day/night: charges at night when day × efficiency beats night + margin", () => {
+  const r = simulate({ ...base, tariff: "daynight", import_price: 0.32, night_price: 0.2, battery_kwh: 5 });
+  assert.ok(r.battery.gridCharged > 300 && r.battery.saving > 0);
+  const r2 = simulate({ ...base, tariff: "daynight", import_price: 0.3, night_price: 0.29, battery_kwh: 5 });
+  assert.equal(r2.battery.gridCharged, 0);
+});
+
+test("dynamic without price data falls back to the flat model", () => {
+  const r = simulate({ ...base, tariff: "dynamic", spot_prices: null, battery_kwh: 5 });
+  assert.equal(r.series.prices, null);
+});
+
+test("dynamic with solar: grid charging leaves room for the day's solar, bigger battery never earns less", () => {
+  const spot = spotYear();
+  const s = (kwh) => simulate({ ...base, pv_kwp: 4, tariff: "dynamic", spot_prices: spot, battery_kwh: kwh });
+  const r5 = s(5), r10 = s(10), r0 = s(0);
+  assert.ok(r10.battery.saving >= r5.battery.saving - 1, `10 kWh ${r10.battery.saving} vs 5 kWh ${r5.battery.saving}`);
+  assert.ok(r5.battery.exported < r0.pv.exported, "battery still absorbs solar");
+});
+
+// ---- is a battery worth it at all? --------------------------------------
+import { batteryVerdict, lifetimeValue } from "./engine.js";
+const HOME = { consumption_kwh: 3500, pv_kwp: 4, yield_kwh_per_kwp: 950 };
+
+test("lifetime value: wear and interest make it less than saving x years - price", () => {
+  assert.equal(lifetimeValue(0, 1000), -1000);
+  const v = lifetimeValue(100, 1000);
+  assert.ok(v > 0 && v < 500, String(v));
+  assert.ok(lifetimeValue(100, 1000, 12) < v);
+});
+
+test("verdict: low prices give a no, also when the best payback is under 15 years", () => {
+  const v = batteryVerdict({ ...HOME, import_price: 0.21, export_price: 0.05 });
+  assert.equal(v.answer, "no");
+  assert.ok(v.paybackYears < 15 && v.expected < 0);
+});
+
+test("verdict: a thin margin is a maybe, a cheap battery a yes", () => {
+  const p = { ...HOME, import_price: 0.3, export_price: 0.08 };
+  const maybe = batteryVerdict(p);
+  assert.equal(maybe.answer, "maybe");
+  assert.ok(maybe.low < 0 && maybe.expected >= 0 && maybe.high > maybe.expected);
+  assert.equal(batteryVerdict({ ...p, battery_cost_per_kwh: 300 }).answer, "yes");
+});
+
+test("verdict: no solar on a flat tariff, or net metering, is a no", () => {
+  assert.equal(batteryVerdict({ ...HOME, pv_kwp: 0 }).answer, "no");
+  assert.equal(batteryVerdict({ ...HOME, net_metering: "annual" }).answer, "no");
+  assert.equal(batteryVerdict({ ...HOME, pv_kwp: 0, battery_cost_per_kwh: 0 }).answer, "no");
+});
+
+test("verdict: the suggested size leaves the most of all sizes", () => {
+  const p = { ...HOME, import_price: 0.3, export_price: 0.08 };
+  const v = batteryVerdict(p);
+  for (const r of sweepBattery(p)) if (r.kwh) assert.ok(lifetimeValue(r.saving, r.kwh * 600) <= v.expected + 1e-9);
+});
